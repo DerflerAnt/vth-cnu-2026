@@ -6,6 +6,7 @@ import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Post;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.validation.Validated;
+import jakarta.inject.Inject;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -14,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import ua.cdu.edu.fotius.fspm.valorant.rank.domain.RatingPolicy;
 
 import java.util.Map;
+import java.util.Objects;
 
 @Validated
 @Controller("/internal/v1")
@@ -21,7 +23,12 @@ public class RankController {
 
     private static final Logger log = LoggerFactory.getLogger(RankController.class);
 
-    private final RatingPolicy ratingPolicy = RatingPolicy::defaultCompetitivePolicy;
+    private final RatingPolicy ratingPolicy;
+
+    @Inject
+    public RankController(RatingPolicy ratingPolicy) {
+        this.ratingPolicy = Objects.requireNonNull(ratingPolicy, "ratingPolicy must not be null");
+    }
 
     @Serdeable
     public record RankCalculationRequest(

@@ -3,3 +3,13 @@ micronaut:
     name: rank-calculator-service
   server:
     port: ${PORT:8082}
+
+rating:
+  policy:
+    base-rr: ${RATING_BASE_RR:10}
+    mvp-combat-score: ${RATING_MVP_COMBAT_SCORE:300}
+    mvp-kd-ratio: ${RATING_MVP_KD_RATIO:2.0}
+    performance-bonus: ${RATING_PERFORMANCE_BONUS:5}
+    afk-penalty: ${RATING_AFK_PENALTY:-10}
+    promotion-threshold: ${RATING_PROMOTION_THRESHOLD:25}
+    demotion-threshold: ${RATING_DEMOTION_THRESHOLD:-20}
