@@ -1,4 +1,4 @@
-package ua.cdu.edu.fotius.fspm.valorant.analytics;
+package ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.persistence;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
