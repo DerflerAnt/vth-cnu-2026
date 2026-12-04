@@ -46,4 +46,16 @@ class RankCalculatorBDDTest {
             assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
         }
     }
+
+    @Test
+    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health THEN 200 OK")
+    void testHealthEndpointReturns200() {
+        var req = HttpRequest.GET("/api/v1/health");
+        var res = client.toBlocking().exchange(req, String.class);
+
+        assertEquals(HttpStatus.OK, res.getStatus());
+        assertNotNull(res.body());
+        assertTrue(res.body().contains("\"status\":\"UP\""), "Expected status UP, got: " + res.body());
+        assertTrue(res.body().contains("\"service\":\"rank-calculator-service\""));
+    }
 }
