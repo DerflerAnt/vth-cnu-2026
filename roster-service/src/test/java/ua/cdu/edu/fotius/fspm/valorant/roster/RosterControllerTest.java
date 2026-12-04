@@ -57,6 +57,26 @@ class RosterControllerTest {
         return body.substring(start, end);
     }
 
+    private void assertStandardErrorDtoWithoutStackTrace(HttpClientResponseException ex, String expectedCode) {
+        var rawBodyOpt = ex.getResponse().getBody(String.class);
+        assertTrue(rawBodyOpt.isPresent(), "Error response body must be present");
+        String rawBody = rawBodyOpt.get();
+
+        // Verify no internal Java stack trace or exception class names leak
+        assertFalse(rawBody.contains("stackTrace"), "Response must not leak stackTrace: " + rawBody);
+        assertFalse(rawBody.contains("java.lang."), "Response must not leak java.lang.*: " + rawBody);
+        assertFalse(rawBody.contains("ua.cdu.edu."), "Response must not leak internal package names: " + rawBody);
+        assertFalse(rawBody.contains("DomainException"), "Response must not leak exception class name: " + rawBody);
+        assertFalse(rawBody.contains("\tat "), "Response must not contain Java stack frames: " + rawBody);
+
+        var errorDtoOpt = ex.getResponse().getBody(RosterController.ErrorDto.class);
+        assertTrue(errorDtoOpt.isPresent(), "Response must deserialize to ErrorDto: " + rawBody);
+        RosterController.ErrorDto errorDto = errorDtoOpt.get();
+        assertEquals(expectedCode, errorDto.code());
+        assertNotNull(errorDto.message());
+        assertFalse(errorDto.message().isBlank());
+    }
+
     @BeforeEach
     void beforeEach() {
         // Pure DB: create a fresh empty test roster for this test
@@ -322,6 +342,152 @@ class RosterControllerTest {
         }
 
         @Test
+        @DisplayName("WHEN non-captain tries to transfer captaincy THEN 403 Forbidden with ErrorDto and no stack trace")
+        void testTransferCaptainByNonCaptainReturns403() throws Exception {
+            String token = authToken();
+            String rosterId = createRoster(token, "Ascent");
+
+            // Add p-001 (captain) and p-002 (regular player)
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(1, "p-001", "jett"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(2, "p-002", "omen"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+
+            // Non-captain p-002 attempts to transfer captaincy
+            var transferReq = HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest("p-001"))
+                .header("X-Player-Id", "p-002")
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(transferReq, String.class));
+            assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+            assertStandardErrorDtoWithoutStackTrace(ex, "FORBIDDEN_NOT_CAPTAIN");
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy to player not in roster (or non-existent) THEN 404 Not Found with ErrorDto")
+        void testTransferCaptainToNonMemberReturns404() throws Exception {
+            String token = authToken();
+            String rosterId = createRoster(token, "Ascent");
+
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(1, "p-001", "jett"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+
+            // p-999 does not exist in roster members
+            var transferReq = HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest("p-999"))
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(transferReq, String.class));
+            assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
+            assertStandardErrorDtoWithoutStackTrace(ex, "NOT_FOUND_MEMBER");
+        }
+
+        @Test
+        @DisplayName("WHEN captain attempts self-transfer THEN 400 Bad Request with ErrorDto")
+        void testTransferCaptainToSelfReturns400() throws Exception {
+            String token = authToken();
+            String rosterId = createRoster(token, "Ascent");
+
+            var transferReq = HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest("p-001"))
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(transferReq, String.class));
+            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+            assertStandardErrorDtoWithoutStackTrace(ex, "SELF_CAPTAIN_TRANSFER");
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy on a LOCKED roster THEN 409 Conflict with ErrorDto")
+        void testTransferCaptainWhenLockedReturns409() throws Exception {
+            String token = authToken();
+            String rosterId = createRoster(token, "Ascent");
+
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(1, "p-001", "jett"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(2, "p-002", "omen"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/lock", "")
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+
+            var transferReq = HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest("p-002"))
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(transferReq, String.class));
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertStandardErrorDtoWithoutStackTrace(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        @Test
+        @DisplayName("WHEN transferring captaincy on an ARCHIVED roster THEN 409 Conflict with ErrorDto")
+        void testTransferCaptainWhenArchivedReturns409() throws Exception {
+            String token = authToken();
+            String rosterId = createRoster(token, "Ascent");
+
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/agents",
+                        new RosterController.AddAgentRequest(2, "p-002", "omen"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+            client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/rosters/" + rosterId + "/archive", "")
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token),
+                String.class
+            );
+
+            var transferReq = HttpRequest.PUT("/api/v1/rosters/" + rosterId + "/captain",
+                    new RosterController.TransferCaptainRequest("p-002"))
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(transferReq, String.class));
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertStandardErrorDtoWithoutStackTrace(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        @Test
         @DisplayName("WHEN roster has no members THEN GET returns empty members array (OpenAPI contract)")
         void testEmptyRosterReturnsMembersArray() throws Exception {
             String token = authToken();
@@ -412,5 +578,18 @@ class RosterControllerTest {
             assertFalse(body.contains("\"submit_match\""));
             assertFalse(body.contains("\"lock_in\""));
         }
+    }
+
+    @Test
+    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health without JWT THEN 200 OK and PostgreSQL SELECT 1 UP")
+    void testHealthEndpointReturns200WithoutAuth() {
+        var req = HttpRequest.GET("/api/v1/health");
+        var res = client.toBlocking().exchange(req, String.class);
+
+        assertEquals(HttpStatus.OK, res.getStatus());
+        assertNotNull(res.body());
+        assertTrue(res.body().contains("\"status\":\"UP\""), "Expected status UP, got: " + res.body());
+        assertTrue(res.body().contains("\"service\":\"roster-service\""));
+        assertTrue(res.body().contains("\"database\":\"UP\""));
     }
 }
