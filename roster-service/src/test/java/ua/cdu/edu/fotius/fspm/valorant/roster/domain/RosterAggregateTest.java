@@ -48,4 +48,36 @@ class RosterAggregateTest {
             () -> roster.addAgent(new AgentPick(2, new AgentKey("  jett "), new PlayerId("p-002")), "Plr#2"));
         assertEquals("DUPLICATE_AGENT", ex.getCode());
     }
+
+    @Test
+    @DisplayName("GIVEN a DRAFT roster WHEN captain attempts self-transfer THEN throws SELF_CAPTAIN_TRANSFER")
+    void shouldRejectSelfCaptainTransferInDomain() {
+        // Given
+        Roster roster = Roster.createDraft(new RosterId("r-1"), new PlayerId("p-001"), "Ascent");
+        roster.addAgent(new AgentPick(1, new AgentKey("jett"), new PlayerId("p-001")), "Cap#1");
+
+        // When
+        DomainException ex = assertThrows(DomainException.class,
+            () -> roster.transferCaptain(new PlayerId("p-001"), new PlayerId("p-001")));
+
+        // Then
+        assertEquals("SELF_CAPTAIN_TRANSFER", ex.getCode());
+    }
+
+    @Test
+    @DisplayName("GIVEN a LOCKED roster WHEN captain tries to transfer captaincy THEN throws ROSTER_NOT_IN_DRAFT")
+    void shouldRejectTransferCaptainWhenLockedInDomain() {
+        // Given
+        Roster roster = Roster.createDraft(new RosterId("r-1"), new PlayerId("p-001"), "Ascent");
+        roster.addAgent(new AgentPick(1, new AgentKey("jett"), new PlayerId("p-001")), "Cap#1");
+        roster.addAgent(new AgentPick(2, new AgentKey("omen"), new PlayerId("p-002")), "Plr#2");
+        roster.lockIn(new PlayerId("p-001"));
+
+        // When
+        DomainException ex = assertThrows(DomainException.class,
+            () -> roster.transferCaptain(new PlayerId("p-001"), new PlayerId("p-002")));
+
+        // Then
+        assertEquals("ROSTER_NOT_IN_DRAFT", ex.getCode());
+    }
 }

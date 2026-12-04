@@ -8,26 +8,24 @@
 
 ## 1. Контекст (Context)
 
-Поточна архітектура системи **Valorant Tactical Hub (`vth-cnu-2026`)** складається зі SPA-фронтенду та трьох бекенд-мікросервісів на Java 25 і Micronaut 5:
+Система **Valorant Tactical Hub (`vth-cnu-2026`)** складається зі SPA-фронтенду та трьох мікросервісів на Java 25 і Micronaut 5:
 
-1. **`roster-service`** (порт `8080`, БД `roster_db`) — керує тактичним драфтом, ролями (`CAPTAIN` / `PLAYER`), машиною станів ростеру (`DRAFT -> LOCKED -> ARCHIVED`) та HATEOAS-навігацією (`_links`).
-2. **`match-analytics-service`** (порт `8081`, БД `analytics_db`) — оркеструє фіксацію завершеного матчу (`POST /api/v1/matches/submit`), виконує компенсуючу сагу з `roster-service` і зберігає історію ігор у PostgreSQL.
-3. **`rank-calculator-service`** (порт `8082`, без БД) — *Stateless Pure Domain Service*, який надає єдиний внутрішній ендпоінт `POST /internal/v1/calculate-rating` для розрахунку зміни рейтингу (`deltaRR`) і статусу рангу (`tierStatus`) за формулою `RatingPolicy`.
+1. **`roster-service`** (`8080`, БД `roster_db`) — керує драфтом, ролями (`CAPTAIN` / `PLAYER`), станами ростеру (`DRAFT -> LOCKED -> ARCHIVED`) та HATEOAS `_links`.
+2. **`match-analytics-service`** (`8081`, БД `analytics_db`) — оркеструє фіксацію матчу (`POST /api/v1/matches/submit`), виконує сагу з `roster-service` і зберігає історію матчів.
+3. **`rank-calculator-service`** (`8082`, без БД) — *Stateless Pure Domain Service* з єдиним внутрішнім маршрутом `POST /internal/v1/calculate-rating` (`RatingPolicy` -> `deltaRR`, `tierStatus`).
 
-Практична експлуатація системи локально та у Google Cloud Run (`min-instances=0`, Neon PostgreSQL) виявила суттєвий дисбаланс між архітектурною цінністю окремого `rank-calculator-service` та операційними й мережевими витратами на його підтримку:
-- `rank-calculator-service` містить менше ніж 100 рядків бізнес-коду (`RatingPolicy` + `RankController`), не володіє жодними персистентними даними і має **рівно одного споживача** — `match-analytics-service`.
-- Фронтенд ніколи не звертається до `rank-calculator-service` напряму (зокрема, `prewarmCloudServices()` у `frontend/src/main.js` не знає його URL і не може пробудити його від *scale-to-zero*).
-- Синхронний ланцюжок `Frontend -> match-analytics-service -> roster-service -> rank-calculator-service -> roster-service` створює зайвий мережевий хоп і каскадні затримки холодного старту.
-
-Потрібно прийняти обґрунтоване архітектурне рішення: залишити `rank-calculator-service` окремим мережевим сервісом чи інтегрувати його всередину `match-analytics-service` як ізольований доменний пакет.
+Експлуатація у Google Cloud Run (`min-instances=0`, Neon PostgreSQL) виявила непропорційні витрати на утримання `rank-calculator-service` окремим мережевим сервісом:
+- сервіс налічує < 100 рядків коду, не має власної БД і обслуговує **рівно одного споживача** (`match-analytics-service`);
+- `prewarmCloudServices()` у `frontend/src/main.js` не знає внутрішнього URL `rank-calculator-service`, тому при першому `POST /api/v1/matches/submit` після простою він завжди стартує «на холодну»;
+- синхронний ланцюжок `Frontend -> match-analytics-service -> roster-service -> rank-calculator-service -> roster-service` додає зайву точку мережевої відмови.
 
 ---
 
 ## 2. Рішення (Decision)
 
-**Пропонується об'єднати (merge) `rank-calculator-service` із `match-analytics-service`**, перенісши доменну логіку розрахунку рейтингу (`RatingPolicy` та її конфігуровані `@Singleton`-реалізації через `jakarta.inject`) у виділений доменний підпакет `ua.cdu.edu.fotius.fspm.valorant.analytics.domain.rating`, та вивести окремий контейнер `rank-calculator-service` з деплоймент-пайплайна Cloud Run.
+**Об'єднати `rank-calculator-service` із `match-analytics-service`**, перенісши інтерфейс `RatingPolicy` та його конфігуровану `@Singleton`-реалізацію (`jakarta.inject`) у доменний пакет `ua.cdu.edu.fotius.fspm.valorant.analytics.domain.rating`, і вилучити окремий контейнер `rank-calculator-service` із Cloud Run.
 
-Зовнішній REST API контракт для клієнтів (`POST /api/v1/matches/submit`, `GET /api/v1/matches/history/{playerId}` та всі маршрути `roster-service`) **залишається на 100% незмінним**.
+Публічний REST-контракт для фронтенду (`POST /api/v1/matches/submit`, `GET /api/v1/matches/history/{playerId}` та всі ендпоінти `roster-service`) не змінюється.
 
 ```mermaid
 flowchart LR
@@ -49,51 +47,37 @@ flowchart LR
 
 ---
 
-## 3. Обґрунтування за чотирма архітектурними критеріями
+## 3. Аналіз за чотирма критеріями
 
 ### 3.1. DDD Bounded Contexts та темп змін (Volatility)
-
-- **Єдність обмеженого контексту:** У предметній області змагальних матчів Valorant обчислення `deltaRR` та `tierStatus` не існує поза фактом завершеного матчу — результат розрахунку негайно записується в таблицю `match_players` (`delta_rr`, `tier_status`) у межах однієї бізнес-операції `submitMatch`. Отже, `RatingPolicy` є класичним **Domain Service / Strategy Policy** усередині *Match & Competitive Rating Bounded Context*, а не окремим контекстом із власною моделлю стану чи власним `Ubiquitous Language`.
-- **Синхронна волатильність даних (Data Coupling):** Будь-яка еволюція ігрової телеметрії матчу (наприклад, врахування `firstBloods`, `spikePlants`, `clutchWins` або рангу суперників) вимагає синхронної модифікації `MatchSubmissionRequest`, HTTP-клієнта `RankCalculatorClient`, DTO `RankCalculationRequest` та SQL-схеми `match_players`. Рознесення їх по різних мікросервісах породжує антипатерн *Distributed Monolith / Shotgun Surgery*.
-- **Волатильність правил балансу:** Коефіцієнти нарахування RR (базова нагорода за перемогу, поріг MVP ACS, штраф за AFK) можуть змінюватися від сезону до сезону, але ця варіативність елегантно вирішується через **Dependency Injection (`@Singleton RatingPolicy`)** та зовнішню конфігурацію (`application.yml` / змінні оточення Cloud Run) без виділення окремого мережевого процесу.
+- **Межі контексту:** Розрахунок `deltaRR` і `tierStatus` не має власного агрегата чи життєвого циклу — результат одразу зберігається в `match_players` (`delta_rr`, `tier_status`) під час фіксації матчу. `RatingPolicy` є **Domain Service / Policy** усередині контексту *Match & Competitive Rating*, а не окремим *Bounded Context*.
+- **Спільна волатильність даних:** Розширення статистики бою (наприклад, додавання `firstBloods` чи `spikePlants`) вимагає одночасних змін у `MatchSubmissionRequest`, `RankCalculatorClient`, `RankCalculationRequest` і таблиці `match_players` (*Shotgun Surgery*).
+- **Конфігурованість формули:** Зміна сезонних коефіцієнтів RR вирішується через `@Property` / `application.yml` та змінні оточення Cloud Run без потреби в окремому мікросервісі.
 
 ### 3.2. Модель масштабованості Scale Cube (осі X, Y, Z)
-
-За тривимірною моделлю масштабування **Scale Cube** *(Abbott & Fisher)*:
-
-- **Вісь Y (Функціональна декомпозиція):** Відокремлення сервісу по осі Y виправдане тоді, коли підсистема має кардинально інший профіль споживання ресурсів (наприклад, GPU/CPU-інтенсивна обробка відео або важка ML-модель) або незалежну команду розробки. `RatingPolicy.calculate()` виконує ~10 цілочисельних арифметичних операцій у пам'яті за **менш ніж 1 мікросекунду CPU** і не використовує I/O. Виділення для цього окремої JVM є антипатерном **Nano-service**.
-- **Вісь X (Горизонтальне клонування):** Google Cloud Run автоматично масштабує `match-analytics-service` по осі X (`0..N` інстансів відповідно до вхідного RPS). Вбудований in-process бін `RatingPolicy` є потокобезпечним і безкоштовно клонується разом із кожним інстансом `match-analytics-service`.
-- **Вісь Z (Секціонування / шардування даних):** Оскільки розрахунок рейтингу не має власного сховища (stateless), шардування трафіку за регіонами гравців (`EUW`, `NA`, `KR`) визначається виключно партиціонуванням `analytics_db`. Окремий `rank-calculator-service` не дає жодного виграшу і на осі Z.
+- **Вісь Y (Функціональна декомпозиція):** `RatingPolicy.calculate()` виконує ~10 цілочисельних операцій у пам'яті (< 1 мкс CPU, нуль I/O). Виділення під це окремої JVM на 512 MiB є антипатерном **Nano-service**.
+- **Вісь X (Горизонтальне клонування):** Cloud Run масштабує `match-analytics-service` за конкурентністю запитів (`0..3` інстансів). Потокобезпечний `@Singleton RatingPolicy` автоматично масштабується разом із ним без додаткових витрат.
+- **Вісь Z (Шардування даних):** Через відсутність стану у `rank-calculator-service` регіональне секціонування визначається виключно базою `analytics_db`; окремий сервіс не дає переваг по осі Z.
 
 ### 3.3. Мережеві витрати, відмовостійкість та холодний старт (`min-instances=0` у Cloud Run + Neon)
-
-- **Ліквідація прихованого Cold Start:** У хмарній конфігурації всі сервіси розгорнуті з `--min-instances=0` задля нульової вартості простою (`$0 idle cost`). Фронтенд під час завантаження сторінки викликає `prewarmCloudServices()` для `roster-service` та `match-analytics-service`, але **не може напряму прогріти приватний `rank-calculator-service`**. У результаті перший виклик `POST /api/v1/matches/submit` після 15 хвилин неактивності завжди натикається на холодний старт `rank-calculator-service` (+3–5 с на запуск контейнера, ініціалізацію JVM та Netty), що змушувало завищувати `read-timeout: 25s` і додавати `@Retryable` у `RankCalculatorClient`.
-- **Зменшення латентності на гарячому шляху:** Заміна міжсервісного HTTPS-виклику (серіалізація JSON -> TCP/TLS у Cloud Run Envoy -> десеріалізація -> зворотна передача, `~5–25 мс`) на локальний виклик методу інтерфейсу `RatingPolicy` у купі JVM (`~0.001 мс`) скорочує затримку етапу розрахунку на 4 порядки.
-- **Підвищення математичної доступності (Availability):** За послідовної синхронної взаємодії підсумкова доступність операції дорівнює добутку доступностей вузлів:
-  $$A_{\text{submit}} = A_{\text{analytics}} \times A_{\text{roster}} \times A_{\text{rank}}$$
-  Якщо кожен сервіс у хмарі має $A = 99.5\%$ (з урахуванням cold-start та мережевих збоїв), прибирання `rank-calculator-service` з мережевого ланцюжка підвищує надійність з $0.995^3 \approx 98.51\%$ до $0.995^2 \approx 99.00\%$ і усуває цілий клас помилок часткової відмови мережі.
+- **Усунення прихованого Cold Start:** При `--min-instances=0` (`\$0` у режимі простою) непрогрітий `rank-calculator-service` додає **+3–5 с** на старт контейнера та JVM під час першого `submitMatch`, через що знадобилися `@Retryable(attempts = "3")` і `read-timeout: 25s`.
+- **Латентність:** Заміна HTTP/TLS-виклику з JSON-серіалізацією (`~5–25 мс`) на виклик методу в пам'яті JVM (`~0.001 мс`) прибирає зайвий мережевий хоп на критичному шляху.
+- **Доступність ланцюжка:** Для синхронних викликів $A_{\text{submit}} = A_{\text{analytics}} \times A_{\text{roster}} \times A_{\text{rank}}$. За $A = 99.5\%$ на сервіс вилучення зайвої ланки підвищує розрахункову доступність із $0.995^3 \approx 98.51\%$ до $0.995^2 \approx 99.00\%$.
 
 ### 3.4. Когнітивне навантаження та операційна складність
-
-- **Зменшення операційного податку (DevOps & FinOps):** Видалення зайвого сервісу скорочує кількість бекенд-контейнерів на **33%** (з 3 до 2):
-  - мінус один Docker-образ у `make build-docker` та Google Artifact Registry (`cnu-repo`);
-  - мінус один крок `gcloud run deploy` у `Makefile` і мінус змінні оточення `RANK_CALCULATOR_URL` / `RANK_SERVICE_URL`;
-  - економія **512 MiB** зарезервованої оперативної пам'яті Cloud Run під час пікового навантаження та ~128–384 MiB RAM при локальному запуску всіх сервісів на ноутбуках розробників з 8 ГБ ОЗП (`LOCAL_DEV_8GB_RAM.md`).
-- **Зниження когнітивного навантаження команди (Team Topologies):** Розробникам не потрібно підтримувати дубльовані DTO (`RankCalculatorClient.RankCalculationRequest` vs `RankController.RankCalculationRequest`), мокувати мережевий клієнт у `MatchControllerTest`, підтримувати окремий `/api/v1/health` ендпоінт і корелювати розподілені логи між двома сервісами під час відлагодження одного матчу.
+- **DevOps та ресурси:** Скорочення бекенд-контейнерів із 3 до 2 (-33%): мінус один образ у Artifact Registry (`cnu-repo`), мінус крок деплою та змінні `RANK_CALCULATOR_URL` у `Makefile`, мінус **512 MiB** ліміту Cloud Run і ~128–384 MiB RAM під час локальної розробки.
+- **Когнітивне навантаження:** Зникає дублювання DTO (`RankCalculatorClient` vs `RankController`), потреба мокувати HTTP-клієнт у `MatchControllerTest` і розбір логів у різних потоках Cloud Run для однієї операції.
 
 ---
 
 ## 4. Наслідки (Consequences)
 
 ### Позитивні (`+` переваги)
-
-- **`+` Суттєве прискорення `POST /api/v1/matches/submit` у хмарі:** повністю зникає непередбачуваний cold start `rank-calculator-service` (`+3–5 с`) та накладні витрати на внутрішній HTTP/TLS-виклик.
-- **`+` Вища відмовостійкість саги:** зменшується кількість синхронних мережевих залежностей перед виконанням `archiveRoster` і транзакції у `analytics_db`.
-- **`+` Спрощення CI/CD, деплою та локальної розробки:** швидша збірка Gradle/Jib, простіший `Makefile`, менше споживання RAM на локальних машинах (лише 2 JVM-процеси замість 3).
-- **`+` Усунення дублювання контрактів:** замість трьох копій структури статистики бою використовується єдина типізована доменна модель `MatchStats` / `RatingResult` усередині `match-analytics-service`.
+- **`+` Відсутність cold start калькулятора (`-3..5 с`):** `submitMatch` залежить лише від вже прогрітих фронтендом `match-analytics-service` та `roster-service`.
+- **`+` Вища надійність саги:** менше мережевих відмов перед виконанням `archiveRoster` та SQL-транзакції в `analytics_db`.
+- **`+` Простіша збірка, деплой і тестування:** менше інфраструктурного коду, швидший CI та пряме модульне тестування `RatingPolicy` без моків HTTP-клієнта.
 
 ### Негативні (`-` свідомо прийняті компроміси)
-
-- **`-` Відсутність незалежного деплою логіки рейтингу:** зміна алгоритму у Java-коді `RatingPolicy` потребуватиме повторного збирання й деплою всього `match-analytics-service` (проте зміна числових коефіцієнтів формули без зміни коду залишається можливою через змінні оточення Cloud Run та `@Property` / DI).
-- **`-` Неможливість прямого перевикористання іншими мовами по HTTP:** якщо в майбутньому з'явиться новий сервіс іншою мовою (наприклад, Python-сервіс турнірної симуляції), він не зможе викликати `/internal/v1/calculate-rating` напряму. Свідомий компроміс за принципом **YAGNI**: за появи реального другого споживача ендпоінт розрахунку можна відкрити на самому `match-analytics-service` або повторно виділити сервіс.
-- **`-` Ризик розмивання модульних меж усередині одного сервісу:** без фізичного мережевого бар'єра розробники можуть змішати код розрахунку рейтингу з SQL-запитами JDBI. Компроміс контролюється суворим розділенням пакетів за принципами **Hexagonal Architecture / Pragmatic DDD** (`domain.rating.RatingPolicy` без залежностей на `infrastructure` чи `org.jdbi`).
+- **`-` Спільний цикл релізу коду:** зміна самого алгоритму в класі `RatingPolicy` вимагає передеплою `match-analytics-service` (зміна числових ваг залишається доступною через env-конфігурацію).
+- **`-` Відсутність окремого внутрішнього HTTP API для інших мов:** за принципом **YAGNI**, поки в системі немає другого споживача розрахунку RR іншою мовою, мережевий інтерфейс не підтримується; за потреби його можна експонувати з `match-analytics-service`.
+- **`-` Потреба дисципліни пакетної ізоляції:** щоб уникнути змішування розрахунку RR із SQL-запитами JDBI, пакет `domain.rating` не повинен імпортувати класи з `infrastructure`.

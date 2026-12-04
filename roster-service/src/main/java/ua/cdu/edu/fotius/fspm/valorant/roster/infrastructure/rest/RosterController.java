@@ -23,6 +23,7 @@ import io.micronaut.http.annotation.Put;
 import io.micronaut.serde.annotation.Serdeable;
 import io.micronaut.validation.Validated;
 import jakarta.inject.Inject;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -186,18 +187,11 @@ public class RosterController {
     }
 
     @Put("/rosters/{id}/captain")
-    public HttpResponse<?> transferCaptain(
+    public HttpResponse<Void> transferCaptain(
             @NotBlank String id,
             @Header("X-Player-Id") @NotBlank String currentUserId,
             @Valid @Body TransferCaptainRequest req) {
-        log.info("PUT /rosters/{}/captain - currentCaptain={}, newCaptain={}", id, currentUserId, req.newCaptainId());
-        if (currentUserId.trim().equals(req.newCaptainId().trim())) {
-            log.warn("PUT /rosters/{}/captain - self-transfer attempted: {}", id, currentUserId);
-            return HttpResponse.badRequest(new ErrorDto(
-                "SELF_CAPTAIN_TRANSFER",
-                "newCaptainId must differ from the current captain ID"
-            ));
-        }
+        log.info("PUT /rosters/{}/captain - actor={}, newCaptain={}", id, currentUserId, req.newCaptainId());
         rosterService.transferCaptain(new RosterId(id), new PlayerId(currentUserId), new PlayerId(req.newCaptainId()));
         log.info("PUT /rosters/{}/captain - captain transferred to {}", id, req.newCaptainId());
         return HttpResponse.ok();
@@ -239,6 +233,16 @@ public class RosterController {
     public HttpResponse<ErrorDto> handleNotFound(HttpRequest<?> request, RosterNotFoundException ex) {
         log.warn("Roster not found: {}", ex.getMessage());
         return HttpResponse.notFound(new ErrorDto("ROSTER_NOT_FOUND", ex.getMessage()));
+    }
+
+    @Error(exception = ConstraintViolationException.class)
+    public HttpResponse<ErrorDto> handleValidationError(HttpRequest<?> request, ConstraintViolationException ex) {
+        String message = ex.getConstraintViolations().stream()
+            .map(v -> v.getMessage())
+            .findFirst()
+            .orElse("Validation failed");
+        log.warn("Validation error on {}: {}", request.getPath(), message);
+        return HttpResponse.badRequest(new ErrorDto("VALIDATION_ERROR", message));
     }
 
     @Error(exception = DomainException.class)

@@ -312,8 +312,6 @@ export function renderRosterUI(roster, reason = 'unknown') {
             
             const removeLink = roster._links && roster._links[`remove_agent_${member.agentKey}`];
             const hasRemovePermission = removeLink !== undefined;
-            const transferCaptainLink = roster._links && roster._links.transfer_captain;
-            const canTransferToMember = transferCaptainLink !== undefined && member.roleType !== 'CAPTAIN';
             
             grid.innerHTML += `
                 <div class="bg-valodark/90 border border-gray-700/80 rounded-lg p-3 flex items-center space-x-3 clip-card">
@@ -327,15 +325,6 @@ export function renderRosterUI(roster, reason = 'unknown') {
                         </div>
                         <span class="text-[10px] font-mono text-gray-400 uppercase tracking-widest block">${member.playerTag || member.playerId}</span>
                     </div>
-                    ${canTransferToMember ? `
-                    <button type="button"
-                            data-transfer-captain="${member.playerId}"
-                            onclick="transferCaptain('${member.playerId}')"
-                            title="Transfer captaincy to ${member.playerTag || member.playerId}"
-                            class="transfer-captain-btn text-[10px] font-mono uppercase px-2 py-1 rounded border border-amber-500/60 bg-amber-950/60 text-amber-300 hover:bg-amber-600 hover:text-white transition">
-                        Make Captain
-                    </button>
-                    ` : ''}
                     ${hasRemovePermission ? `
                     <button onclick="removeAgent('${member.agentKey}')" class="text-gray-400 hover:text-red-500 hover:bg-red-900/20 p-1 rounded transition">
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -357,6 +346,32 @@ export function renderRosterUI(roster, reason = 'unknown') {
 
     const actionsBox = document.getElementById('hateoas-actions');
     actionsBox.innerHTML = '';
+
+    if (roster._links && roster._links.transfer_captain) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'flex items-center space-x-1.5';
+
+        const select = document.createElement('select');
+        select.id = 'transfer-captain-select';
+        select.className = 'bg-valodark border border-amber-500/60 px-2 py-1.5 rounded text-amber-200 text-xs font-mono focus:outline-none';
+        for (const m of members) {
+            const opt = document.createElement('option');
+            opt.value = m.playerId;
+            opt.textContent = `${m.playerTag || m.playerId} (#${m.slot})`;
+            select.appendChild(opt);
+        }
+
+        const btn = document.createElement('button');
+        btn.id = 'transfer-captain-btn';
+        btn.type = 'button';
+        btn.className = 'bg-amber-700 hover:bg-amber-600 text-white font-teko text-lg tracking-wider px-3 py-1.5 clip-button uppercase';
+        btn.textContent = 'TRANSFER CAPTAIN';
+        btn.onclick = () => transferCaptain(select.value);
+
+        wrapper.appendChild(select);
+        wrapper.appendChild(btn);
+        actionsBox.appendChild(wrapper);
+    }
 
     if (roster._links && roster._links.lock_in) {
         const btn = document.createElement('button');
@@ -505,32 +520,34 @@ window.removeAgent = async (agentKey) => {
     loadRoster();
 };
 
+function renderErrorCard(title, message) {
+    const resultCard = document.getElementById('match-result-card');
+    if (!resultCard) return;
+    resultCard.innerHTML = `
+        <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
+            <span class="font-teko text-xl text-red-300 uppercase">${title}</span>
+            <div class="text-xs font-mono text-gray-300 mt-1">${message}</div>
+        </div>
+    `;
+}
+
+function parseApiErrorMessage(rawBody, fallbackMessage = 'Unknown error') {
+    if (!rawBody) return fallbackMessage;
+    try {
+        const parsed = JSON.parse(rawBody);
+        return parsed?._embedded?.errors?.[0]?.message || parsed?.message || rawBody;
+    } catch {
+        return rawBody;
+    }
+}
+
 export async function transferCaptain(newCaptainId) {
     const resultCard = document.getElementById('match-result-card');
     if (resultCard) resultCard.innerHTML = '';
 
-    if (!currentRoster) {
-        if (resultCard) {
-            resultCard.innerHTML = `
-                <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                    <span class="font-teko text-xl text-red-300 uppercase">Captain Transfer Failed</span>
-                    <div class="text-xs font-mono text-gray-300 mt-1">Roster not available.</div>
-                </div>
-            `;
-        }
-        return;
-    }
-
-    const transferLink = currentRoster._links && currentRoster._links.transfer_captain;
+    const transferLink = currentRoster?._links?.transfer_captain;
     if (!transferLink) {
-        if (resultCard) {
-            resultCard.innerHTML = `
-                <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                    <span class="font-teko text-xl text-red-300 uppercase">Captain Transfer Unavailable</span>
-                    <div class="text-xs font-mono text-gray-300 mt-1">This roster does not offer a transfer_captain action.</div>
-                </div>
-            `;
-        }
+        renderErrorCard('Captain Transfer Unavailable', 'This roster does not offer a transfer_captain action.');
         return;
     }
 
@@ -548,7 +565,6 @@ export async function transferCaptain(newCaptainId) {
     }
 
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
-
     try {
         const res = await apiFetch(resolveHalUrl(transferLink.href), {
             method: transferLink.method,
@@ -565,38 +581,16 @@ export async function transferCaptain(newCaptainId) {
             return;
         }
 
-        const errorBody = await res.text();
-        let errorMessage = `Request failed with status ${res.status}`;
-        try {
-            const parsed = errorBody ? JSON.parse(errorBody) : null;
-            errorMessage = parsed?._embedded?.errors?.[0]?.message || parsed?.message || errorBody || errorMessage;
-        } catch {
-            if (errorBody) errorMessage = errorBody;
-        }
-
-        const heading =
-            res.status === 403 ? 'Captain Transfer Forbidden (403)' :
-            res.status === 409 ? 'Captain Transfer Conflict (409)' :
-            `Captain Transfer Failed (${res.status})`;
-
-        if (resultCard) {
-            resultCard.innerHTML = `
-                <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                    <span class="font-teko text-xl text-red-300 uppercase">${heading}</span>
-                    <div class="text-xs font-mono text-gray-300 mt-1">${errorMessage}</div>
-                </div>
-            `;
-        }
+        const message = parseApiErrorMessage(await res.text(), `Request failed with status ${res.status}`);
+        const titleByStatus = {
+            400: 'Invalid Captain Transfer (400)',
+            403: 'Captain Transfer Forbidden (403)',
+            409: 'Roster State Conflict (409)'
+        };
+        renderErrorCard(titleByStatus[res.status] || `Captain Transfer Failed (${res.status})`, message);
     } catch (e) {
-        console.error("Captain transfer failed:", e);
-        if (resultCard) {
-            resultCard.innerHTML = `
-                <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                    <span class="font-teko text-xl text-red-300 uppercase">Captain Transfer Failed</span>
-                    <div class="text-xs font-mono text-gray-300 mt-1">${e.message || "Unknown error"}</div>
-                </div>
-            `;
-        }
+        console.error('Captain transfer failed:', e);
+        renderErrorCard('Captain Transfer Failed', e.message || 'Unknown error');
     }
 }
 window.transferCaptain = transferCaptain;
@@ -636,14 +630,9 @@ async function unarchiveRoster() {
         return;
     }
 
-    const unarchiveLink = currentRoster._links && currentRoster._links.unarchive;
+    const unarchiveLink = currentRoster?._links?.unarchive;
     if (!unarchiveLink) {
-        document.getElementById('match-result-card').innerHTML = `
-            <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                <span class="font-teko text-xl text-red-300 uppercase">Unarchive Failed</span>
-                <div class="text-xs font-mono text-gray-300 mt-1">This roster does not offer an unarchive action.</div>
-            </div>
-        `;
+        renderErrorCard('Unarchive Failed', 'This roster does not offer an unarchive action.');
         return;
     }
 
@@ -658,29 +647,11 @@ async function unarchiveRoster() {
         if (res.ok) {
             loadRoster();
         } else {
-            const errorBody = await res.text();
-            let errorMessage = "Unknown error";
-            try {
-                const parsed = JSON.parse(errorBody);
-                errorMessage = parsed?._embedded?.errors?.[0]?.message || parsed?.message || errorBody;
-            } catch {
-                errorMessage = errorBody || "Unknown error";
-            }
-            document.getElementById('match-result-card').innerHTML = `
-                <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                    <span class="font-teko text-xl text-red-300 uppercase">Unarchive Failed</span>
-                    <div class="text-xs font-mono text-gray-300 mt-1">${errorMessage}</div>
-                </div>
-            `;
+            renderErrorCard('Unarchive Failed', parseApiErrorMessage(await res.text()));
         }
     } catch (e) {
         console.error("Unarchive failed:", e);
-        document.getElementById('match-result-card').innerHTML = `
-            <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
-                <span class="font-teko text-xl text-red-300 uppercase">Unarchive Failed</span>
-                <div class="text-xs font-mono text-gray-300 mt-1">${e.message || "Unknown error"}</div>
-            </div>
-        `;
+        renderErrorCard('Unarchive Failed', e.message || 'Unknown error');
     }
 }
 

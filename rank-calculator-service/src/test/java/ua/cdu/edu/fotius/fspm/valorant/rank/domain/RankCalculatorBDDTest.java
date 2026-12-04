@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import ua.cdu.edu.fotius.fspm.valorant.rank.infrastructure.rest.HealthController;
 import ua.cdu.edu.fotius.fspm.valorant.rank.infrastructure.rest.RankController;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,14 +49,18 @@ class RankCalculatorBDDTest {
     }
 
     @Test
-    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health THEN 200 OK")
+    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health THEN returns 200 OK")
     void testHealthEndpointReturns200() {
+        // Given
         var req = HttpRequest.GET("/api/v1/health");
-        var res = client.toBlocking().exchange(req, String.class);
 
+        // When
+        var res = client.toBlocking().exchange(req, HealthController.HealthResponse.class);
+
+        // Then
         assertEquals(HttpStatus.OK, res.getStatus());
         assertNotNull(res.body());
-        assertTrue(res.body().contains("\"status\":\"UP\""), "Expected status UP, got: " + res.body());
-        assertTrue(res.body().contains("\"service\":\"rank-calculator-service\""));
+        assertEquals("UP", res.body().status());
+        assertEquals("rank-calculator-service", res.body().service());
     }
 }

@@ -2,6 +2,7 @@ package ua.cdu.edu.fotius.fspm.valorant.analytics;
 
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.client.RankCalculatorClient;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.client.RosterServiceClient;
+import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.rest.HealthController;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.infrastructure.rest.MatchController;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
@@ -192,15 +193,36 @@ class MatchControllerTest {
     }
 
     @Test
-    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health THEN 200 OK and PostgreSQL SELECT 1 UP")
+    @DisplayName("GIVEN public observability contract WHEN GET /api/v1/health THEN returns 200 OK with database UP")
     void testHealthEndpointReturns200() {
+        // Given
         var req = HttpRequest.GET("/api/v1/health");
-        var res = client.toBlocking().exchange(req, String.class);
 
+        // When
+        var res = client.toBlocking().exchange(req, HealthController.HealthResponse.class);
+
+        // Then
         assertEquals(HttpStatus.OK, res.getStatus());
         assertNotNull(res.body());
-        assertTrue(res.body().contains("\"status\":\"UP\""), "Expected status UP, got: " + res.body());
-        assertTrue(res.body().contains("\"service\":\"match-analytics-service\""));
-        assertTrue(res.body().contains("\"database\":\"UP\""));
+        assertEquals("UP", res.body().status());
+        assertEquals("match-analytics-service", res.body().service());
+        assertEquals("UP", res.body().database());
+    }
+
+    @Test
+    @DisplayName("GIVEN unavailable database WHEN HealthController.health is called THEN returns 503 Service Unavailable")
+    void testHealthControllerReturns503WhenDatabaseUnavailable() {
+        // Given
+        var controller = new HealthController(null);
+
+        // When
+        var res = controller.health();
+
+        // Then
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, res.getStatus());
+        assertNotNull(res.body());
+        assertEquals("DOWN", res.body().status());
+        assertEquals("match-analytics-service", res.body().service());
+        assertEquals("DOWN", res.body().database());
     }
 }

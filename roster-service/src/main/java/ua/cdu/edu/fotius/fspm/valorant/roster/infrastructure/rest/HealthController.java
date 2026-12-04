@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 public class HealthController {
 
     private static final Logger log = LoggerFactory.getLogger(HealthController.class);
+    private static final String SERVICE_NAME = "roster-service";
 
     private final Jdbi jdbi;
 
@@ -31,18 +32,12 @@ public class HealthController {
     @Get("/health")
     public HttpResponse<HealthResponse> health() {
         try {
-            Integer probe = jdbi.withHandle(handle ->
-                handle.createQuery("SELECT 1").mapTo(Integer.class).one()
-            );
-            if (probe != null && probe == 1) {
-                return HttpResponse.ok(new HealthResponse("UP", "roster-service", "UP"));
-            }
-            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(new HealthResponse("DOWN", "roster-service", "DOWN"));
+            jdbi.withHandle(handle -> handle.createQuery("SELECT 1").mapTo(Integer.class).one());
+            return HttpResponse.ok(new HealthResponse("UP", SERVICE_NAME, "UP"));
         } catch (Exception ex) {
-            log.warn("Health check DB probe failed in roster-service: {}", ex.getMessage());
+            log.warn("Database health check failed in {}: {}", SERVICE_NAME, ex.getMessage());
             return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(new HealthResponse("DOWN", "roster-service", "DOWN"));
+                .body(new HealthResponse("DOWN", SERVICE_NAME, "DOWN"));
         }
     }
 }

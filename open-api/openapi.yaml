@@ -144,15 +144,19 @@ paths:
           required: true
           schema:
             type: string
+        - name: X-Player-Id
+          in: header
+          required: true
+          description: ID of the acting player (must be the current captain)
+          schema:
+            type: string
+            example: p-001
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                newCaptainId:
-                  type: string
+              $ref: '#/components/schemas/TransferCaptainRequest'
       responses:
         '200':
           description: Captain transferred
@@ -493,6 +497,16 @@ components:
         isAfk:
           type: boolean
 
+    TransferCaptainRequest:
+      type: object
+      required: [newCaptainId]
+      properties:
+        newCaptainId:
+          type: string
+          minLength: 1
+          maxLength: 36
+          example: p-002
+
     HealthResponse:
       type: object
       required: [status, service]
@@ -507,6 +521,7 @@ components:
         database:
           type: string
           enum: [UP, DOWN]
+          description: Present on stateful services backed by PostgreSQL (roster-service, match-analytics-service); omitted on stateless rank-calculator-service.
           example: UP
 
     ErrorDto:
